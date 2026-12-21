@@ -4,6 +4,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
+import android.graphics.Rect
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -22,10 +24,12 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +46,8 @@ class ScreenCaptureService : Service() {
         const val ACTION_START = "start"
         const val ACTION_TOGGLE = "toggle"
         const val ACTION_STOP = "stop"
+        const val ACTION_ANSWER = "answer"
+        private const val PROMPT_HEAD = "Hãy trả lời các câu hỏi sau"
         private const val CHANNEL = "live_solver"
         private const val NOTIF_ID = 1
     }
@@ -56,12 +62,19 @@ class ScreenCaptureService : Service() {
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val tracker = QuestionTracker()
     private val gate = FrameGate()
-    private val sensitive = Regex("(mật khẩu|password|cvv|số thẻ|card number|otp|mã xác thực)", RegexOption.IGNORE_CASE)
+    private val sensitive = Regex("mật khẩu|số thẻ|mã xác thực|\\b(password|cvv|card number|otp)\\b", RegexOption.IGNORE_CASE)
 
     @Volatile private var paused = false
     @Volatile private var busy = false
     @Volatile private var lastAt = 0L
     @Volatile private var visible: List<Question> = emptyList()
+
+    private var client: GeminiClient? = null
+    @Volatile private var held = false      // đang giữ đáp án được chia sẻ về
+    @Volatile private var calling = false   // chỉ một lượt gọi API tại một thời điểm
+    @Volatile private var failed = false    // sau lỗi, chờ người dùng chạm mới gọi lại
+    private var scale = 1f
+    @Volatile private var prompt = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -70,6 +83,14 @@ class ScreenCaptureService : Service() {
             ACTION_START -> start(intent)
             ACTION_TOGGLE -> togglePause()
             ACTION_STOP -> stopSelf()
+            ACTION_ANSWER -> if (projection == null) {
+                Toast.makeText(this, "Hãy bật nhận diện màn hình trước", Toast.LENGTH_LONG).show()
+                stopSelf()
+            } else {
+                held = true
+                val t = intent.getStringExtra("answer").orEmpty().take(1500)
+                overlay?.setAnswers("$t\n\n▶ Chạm để đọc câu mới")
+            }
         }
         return START_NOT_STICKY
     }
@@ -100,13 +121,28 @@ class ScreenCaptureService : Service() {
             }, bg)
         }
 
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val key = prefs.getString("key", "").orEmpty().trim()
+        val model = prefs.getString("model", "").orEmpty().trim().ifEmpty { "gemini-3.8-flash" }
+        client = if (key.isEmpty()) null else GeminiClient(key, model)
+
         overlay = FloatingWindow(
             this,
             onTogglePause = { togglePause() },
             onStop = { stopSelf() },
-            onSendToChatGPT = { questionText -> shareWithChatGPT(questionText) }
+            onTap = { handleTap() }
         ).also { it.show() }
         setupCapture(bg)
+    }
+
+    private fun handleTap() {
+        failed = false
+        if (held) {
+            held = false
+            gate.reset()
+            if (client == null) overlay?.setAnswers("Đang đọc tiếp. Chạm lần nữa để gửi câu hiện tại.")
+            else solve(visible)
+        } else if (client == null) shareWithChatGPT() else solve(visible)
     }
 
     private fun setupCapture(bg: Handler) {
@@ -120,7 +156,7 @@ class ScreenCaptureService : Service() {
             @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
             w = dm.widthPixels; h = dm.heightPixels; dpi = dm.densityDpi
         }
-        val scale = min(1f, 2000f / max(w, h))
+        scale = min(1f, 2000f / max(w, h))
         val cw = (w * scale).toInt(); val ch = (h * scale).toInt()
 
         val r = ImageReader.newInstance(cw, ch, PixelFormat.RGBA_8888, 2)
@@ -156,37 +192,77 @@ class ScreenCaptureService : Service() {
     }
 
     private suspend fun handleFrame(bmp: Bitmap) {
-        val text = recognizer.process(InputImage.fromBitmap(bmp, 0)).await().text
+        val result = recognizer.process(InputImage.fromBitmap(bmp, 0)).await()
         gate.markProcessed()
 
-        if (sensitive.containsMatchIn(text)) {
-            overlay?.setStatus("Bỏ qua: màn hình có thể chứa thông tin nhạy cảm")
-            return
-        }
+        if (held) return
+
+        // Bỏ chữ nằm trong vùng cửa sổ nổi để app không tự đọc lại đáp án của mình.
+        val o = overlay?.bounds() ?: Rect()
+        val own = Rect((o.left * scale).toInt(), (o.top * scale).toInt(),
+            (o.right * scale).toInt(), (o.bottom * scale).toInt())
+        val text = result.textBlocks.flatMap { it.lines }
+            .filterNot { line -> line.boundingBox?.let { Rect.intersects(own, it) } == true }
+            .joinToString("\n") { it.text }
+
+        // Bỏ qua màn hình ChatGPT đang hiển thị chính câu hỏi vừa gửi.
+        if (sensitive.containsMatchIn(text) || text.contains(PROMPT_HEAD)) return
         val qs = QuestionParser.parse(text)
         if (qs.isEmpty()) {
-            overlay?.setStatus("Chưa nhận diện được câu hỏi")
-            overlay?.setAnswers("Chưa thấy câu hỏi. Hãy mở nội dung bài tập rõ nét trên màn hình.")
+            if (visible.isEmpty()) overlay?.setAnswers("Chưa nhận ra câu hỏi (cần dạng “Câu 1:” hoặc lựa chọn A. B.)")
             return
         }
-        val prompt = "Hãy trả lời các câu hỏi sau. Chỉ đưa đáp án cuối cùng, giữ nguyên số thứ tự câu hỏi, không giải thích.\n\n" +
-            qs.joinToString("\n\n") { "Câu ${it.number}:\n${it.text}" }
-        overlay?.setAnswers(prompt)
-        overlay?.setStatus("Đã nhận diện ${qs.size} câu. Nhấn Gửi ChatGPT để mở ChatGPT.")
+        visible = qs
+
+        if (client != null) {
+            solve(qs)
+        } else if (tracker.fresh(qs).isNotEmpty()) {
+            prompt = "$PROMPT_HEAD. Chỉ đưa đáp án cuối cùng, giữ nguyên số câu, không giải thích.\n\n" +
+                qs.joinToString("\n\n") { "Câu ${it.number}:\n${it.text}" }
+            overlay?.setAnswers("Đã đọc ${qs.size} câu. Chạm để gửi ChatGPT.")
+        }
     }
 
-    private fun shareWithChatGPT(text: String) {
-        if (text.isBlank() || text.startsWith("Chưa thấy câu hỏi")) {
-            overlay?.setStatus("Chưa có câu hỏi để gửi")
-            return
+    /** Chỉ gọi API cho câu mới; câu đã có đáp án được lấy lại từ bộ nhớ. */
+    private fun solve(qs: List<Question>) {
+        val api = client ?: return
+        if (held || failed || calling || qs.isEmpty()) return
+        val new = tracker.fresh(qs)
+        render()
+        if (new.isEmpty()) return
+        calling = true
+        scope.launch {
+            try {
+                val answers = api.solve(new)
+                new.forEach { tracker.setAnswer(it, answers[it.number] ?: "?") }
+                render()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                new.forEach { tracker.fail(it) }
+                failed = true
+                if (!held) overlay?.setAnswers("${e.message}. Chạm để thử lại.")
+            } finally {
+                calling = false
+            }
         }
+    }
+
+    private fun render() {
+        if (held || visible.isEmpty()) return
+        overlay?.setAnswers(tracker.view(visible).joinToString("\n") { (n, a) -> "Câu $n: ${a ?: "…"}" })
+    }
+
+    private fun shareWithChatGPT() {
+        if (prompt.isBlank()) return
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, text)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Intent.EXTRA_TEXT, prompt)
         }
         val chooser = Intent.createChooser(send, "Gửi câu hỏi đến ChatGPT").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                arrayOf(ComponentName(this@ScreenCaptureService, ShareActivity::class.java)))
         }
         startActivity(chooser)
     }

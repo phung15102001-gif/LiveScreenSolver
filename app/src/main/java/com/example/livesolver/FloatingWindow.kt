@@ -1,7 +1,5 @@
 package com.example.livesolver
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -14,17 +12,15 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import kotlin.math.abs
 
-/** Cửa sổ nổi: kéo thả, thu nhỏ/mở rộng, ẩn thành bong bóng, chỉnh độ trong suốt, sao chép, tạm dừng, dừng. */
+/** Cửa sổ nổi nhỏ gọn: chỉ hiển thị nội dung đáp án, kéo bằng chạm giữ, có nút đóng. */
 class FloatingWindow(
     private val ctx: Context,
     private val onTogglePause: () -> Unit,
     private val onStop: () -> Unit,
-    private val onSendToChatGPT: (String) -> Unit,
+    private val onTap: () -> Unit,
 ) {
     private val wm = ctx.getSystemService(WindowManager::class.java)
     private val ui = Handler(Looper.getMainLooper())
@@ -32,8 +28,7 @@ class FloatingWindow(
     private fun px(v: Int) = (v * density).toInt()
 
     private val lp = WindowManager.LayoutParams(
-        WindowManager.LayoutParams.WRAP_CONTENT,
-        WindowManager.LayoutParams.WRAP_CONTENT,
+        px(180), WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
         PixelFormat.TRANSLUCENT
@@ -41,130 +36,99 @@ class FloatingWindow(
 
     private var attached = false
 
-    private val answers = TextView(ctx).apply {
-        setTextColor(Color.WHITE); textSize = 14f; typeface = Typeface.MONOSPACE
-        text = WAITING
-    }
-    private val status = TextView(ctx).apply { setTextColor(0xFFAAB7C4.toInt()); textSize = 11f }
-
-    private fun chip(label: String, onClick: () -> Unit) = TextView(ctx).apply {
-        text = label; setTextColor(Color.WHITE); textSize = 13f
-        setPadding(px(10), px(6), px(10), px(6))
-        background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = px(10).toFloat() }
-        setOnClickListener { onClick() }
+    private val answer = TextView(ctx).apply {
+        text = "Đang chờ đáp án…"
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER_VERTICAL
+        maxLines = 15
+        setPadding(px(10), px(8), px(4), px(8))
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
 
-    private val pauseChip = chip("Tạm dừng") { onTogglePause() }
-    private val title = TextView(ctx).apply {
-        text = "⋮⋮ Đáp án"; setTextColor(Color.WHITE); textSize = 14f
-        setPadding(px(6), px(6), px(6), px(6))
+    private val close = TextView(ctx).apply {
+        text = "×"
+        textSize = 19f
+        setTextColor(0xFFE8EDF2.toInt())
+        gravity = Gravity.CENTER
+        setPadding(px(7), px(2), px(7), px(2))
+        contentDescription = "Đóng cửa sổ nổi"
+        setOnClickListener { onStop() }
     }
-    private lateinit var collapseChip: TextView
-    private var expanded = true
 
-    private val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-    private val panel = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(px(10), px(8), px(10), px(10))
-        background = GradientDrawable().apply { setColor(0xEE101820.toInt()); cornerRadius = px(16).toFloat() }
-        layoutParams = LinearLayout.LayoutParams(px(260), LinearLayout.LayoutParams.WRAP_CONTENT)
+    private val root = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = GradientDrawable().apply {
+            setColor(0xF0202630.toInt())
+            cornerRadius = px(13).toFloat()
+            setStroke(px(1), 0x553FFFFFF)
+        }
+        elevation = px(8).toFloat()
+        addView(answer)
+        addView(close, LinearLayout.LayoutParams(px(30), px(40)))
+        minimumHeight = px(65)
     }
-    private val bubble = TextView(ctx).apply {
-        text = "AI"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); textSize = 14f
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xEE1E88E5.toInt()) }
-        layoutParams = LinearLayout.LayoutParams(px(44), px(44))
-        visibility = View.GONE
-    }
-    private val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
     init {
-        collapseChip = chip("—") { setExpanded(!expanded) }
-        val hideChip = chip("Ẩn") { setHidden(true) }
-
-        val header = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(collapseChip)
-            addView(View(ctx), LinearLayout.LayoutParams(px(6), 1))
-            addView(hideChip)
-        }
-
-        val scroll = ScrollView(ctx).apply {
-            addView(answers)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(160))
-        }
-
-        val opacity = SeekBar(ctx).apply {
-            max = 70; progress = 70
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { root.alpha = 0.3f + p / 100f }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        }
-
-        val actions = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(chip("Sao chép") { copy() })
-            addView(View(ctx), LinearLayout.LayoutParams(px(6), 1))
-            addView(chip("Gửi ChatGPT") { onSendToChatGPT(answers.text.toString()) })
-            addView(View(ctx), LinearLayout.LayoutParams(px(6), 1))
-            addView(pauseChip)
-            addView(View(ctx), LinearLayout.LayoutParams(px(6), 1))
-            addView(chip("Dừng") { onStop() })
-        }
-
-        body.addView(scroll)
-        body.addView(status)
-        body.addView(opacity)
-        body.addView(actions)
-        panel.addView(header)
-        panel.addView(body)
-        root.addView(panel)
-        root.addView(bubble)
-
-        draggable(title, null)
-        draggable(bubble) { setHidden(false) }
-    }
-
-    private fun draggable(v: View, onClick: (() -> Unit)?) {
-        var sx = 0; var sy = 0; var tx = 0f; var ty = 0f; var moved = false
-        v.setOnTouchListener { _, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY; moved = false }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - tx).toInt(); val dy = (e.rawY - ty).toInt()
-                    if (abs(dx) > 8 || abs(dy) > 8) moved = true
-                    lp.x = sx + dx; lp.y = sy + dy
-                    if (attached) wm.updateViewLayout(root, lp)
+        // Chạm giữ để kéo; chạm ngắn gửi câu hỏi đã OCR sang ứng dụng ChatGPT.
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var dragging = false
+        var longPress = false
+        val longPressTask = Runnable { longPress = true }
+        root.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX; downY = event.rawY
+                    startX = lp.x; startY = lp.y
+                    dragging = false; longPress = false
+                    ui.postDelayed(longPressTask, 350)
+                    true
                 }
-                MotionEvent.ACTION_UP -> if (!moved) onClick?.invoke()
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downX).toInt()
+                    val dy = (event.rawY - downY).toInt()
+                    if (longPress || abs(dx) > px(8) || abs(dy) > px(8)) {
+                        ui.removeCallbacks(longPressTask)
+                        dragging = true
+                        lp.x = startX + dx; lp.y = startY + dy
+                        if (attached) wm.updateViewLayout(root, lp)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    ui.removeCallbacks(longPressTask)
+                    if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                        onTap()
+                    }
+                    true
+                }
+                else -> true
             }
-            true
         }
     }
 
-    private fun setExpanded(e: Boolean) {
-        expanded = e
-        body.visibility = if (e) View.VISIBLE else View.GONE
-        collapseChip.text = if (e) "—" else "+"
-    }
-
-    private fun setHidden(h: Boolean) {
-        panel.visibility = if (h) View.GONE else View.VISIBLE
-        bubble.visibility = if (h) View.VISIBLE else View.GONE
-    }
-
-    private fun copy() {
-        val cm = ctx.getSystemService(ClipboardManager::class.java)
-        cm.setPrimaryClip(ClipData.newPlainText("answers", answers.text))
+    fun bounds(): android.graphics.Rect {
+        if (!attached) return android.graphics.Rect()
+        val p = IntArray(2)
+        root.getLocationOnScreen(p)
+        return android.graphics.Rect(p[0], p[1], p[0] + root.width, p[1] + root.height)
     }
 
     fun show() { ui.post { if (!attached) { wm.addView(root, lp); attached = true } } }
     fun remove() { ui.post { if (attached) { wm.removeView(root); attached = false } } }
-    fun setAnswers(t: String) { ui.post { answers.text = if (t.isBlank()) WAITING else t } }
-    fun setStatus(t: String) { ui.post { status.text = t } }
-    fun setPaused(p: Boolean) { ui.post { pauseChip.text = if (p) "Tiếp tục" else "Tạm dừng" } }
 
-    private companion object { const val WAITING = "Đang chờ câu hỏi…" }
+    /** Nội dung hiển thị có thể dài hơn thì cửa sổ tự tăng chiều cao, chiều rộng giữ 180dp. */
+    fun setAnswers(t: String) {
+        ui.post {
+            answer.text = if (t.isBlank()) "Đang chờ đáp án…" else t
+            answer.requestLayout()
+        }
+    }
+    fun setStatus(t: String) { /* Cửa sổ tối giản không hiển thị trạng thái phụ. */ }
+    fun setPaused(p: Boolean) { /* Điều khiển tạm dừng vẫn nằm trong thông báo hệ thống. */ }
 }

@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
@@ -61,11 +62,26 @@ private fun Home() {
     }
     val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var key by remember { mutableStateOf(prefs.getString("key", "").orEmpty()) }
+    var model by remember { mutableStateOf(prefs.getString("model", "gemini-3.8-flash").orEmpty()) }
+
     Column(
         Modifier.fillMaxSize().statusBarsPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Live Screen AI Solver", style = MaterialTheme.typography.headlineSmall)
+        OutlinedTextField(
+            value = key, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            onValueChange = { key = it; prefs.edit().putString("key", it).apply() },
+            label = { Text("Gemini API key (lấy từ Google AI Studio)") },
+            visualTransformation = PasswordVisualTransformation()
+        )
+        OutlinedTextField(
+            value = model, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            onValueChange = { model = it; prefs.edit().putString("model", it).apply() },
+            label = { Text("Model") }
+        )
         Button(
             modifier = Modifier.fillMaxWidth(),
             onClick = {
@@ -87,8 +103,8 @@ private fun Home() {
             }
         ) { Text("Bật nhận diện màn hình") }
         Text(
-            "OCR chạy trên điện thoại. Dùng nút Gửi ChatGPT trong cửa sổ nổi để chia sẻ câu hỏi. " +
-                "Android sẽ hỏi xác nhận ghi màn hình mỗi phiên.",
+            "Có Gemini API key: câu hỏi OCR sẽ tự gửi tới Gemini và đáp án hiện trong cửa sổ nổi. " +
+                "Model mặc định: gemini-3.8-flash. Đổi key hoặc model thì dừng rồi bật lại.",
             style = MaterialTheme.typography.bodySmall
         )
     }

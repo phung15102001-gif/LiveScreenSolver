@@ -63,7 +63,7 @@ class FloatingWindow(
         background = GradientDrawable().apply {
             setColor(0xF0202630.toInt())
             cornerRadius = px(13).toFloat()
-            setStroke(px(1), 0x553FFFFFF)
+            setStroke(px(1), 0x55FFFFFF.toInt())
         }
         elevation = px(8).toFloat()
         addView(answer)

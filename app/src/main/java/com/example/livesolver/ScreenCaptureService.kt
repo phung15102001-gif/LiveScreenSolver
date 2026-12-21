@@ -68,6 +68,7 @@ class ScreenCaptureService : Service() {
     @Volatile private var busy = false
     @Volatile private var lastAt = 0L
     @Volatile private var visible: List<Question> = emptyList()
+    @Volatile private var scanRequested = false
 
     private var client: GeminiClient? = null
     @Volatile private var held = false      // đang giữ đáp án được chia sẻ về
@@ -136,13 +137,13 @@ class ScreenCaptureService : Service() {
     }
 
     private fun handleTap() {
+        if (calling || scanRequested) return
         failed = false
-        if (held) {
-            held = false
-            gate.reset()
-            if (client == null) overlay?.setAnswers("Đang đọc tiếp. Chạm lần nữa để gửi câu hiện tại.")
-            else solve(visible)
-        } else if (client == null) shareWithChatGPT() else solve(visible)
+        held = false
+        visible = emptyList()
+        gate.reset()
+        scanRequested = true
+        overlay?.setAnswers("Đang quét…")
     }
 
     private fun setupCapture(bg: Handler) {
@@ -170,7 +171,7 @@ class ScreenCaptureService : Service() {
     private fun onFrame(r: ImageReader) {
         val img = r.acquireLatestImage() ?: return
         val now = SystemClock.elapsedRealtime()
-        if (paused || busy || now - lastAt < 500) { img.close(); return }
+        if (paused || busy || !scanRequested || now - lastAt < 500) { img.close(); return }
         lastAt = now
         val bmp = try { img.toBitmap() } finally { img.close() }
 
@@ -208,50 +209,43 @@ class ScreenCaptureService : Service() {
         // Bỏ qua màn hình ChatGPT đang hiển thị chính câu hỏi vừa gửi.
         if (sensitive.containsMatchIn(text) || text.contains(PROMPT_HEAD)) return
         val qs = QuestionParser.parse(text)
+        scanRequested = false
         if (qs.isEmpty()) {
-            if (visible.isEmpty()) overlay?.setAnswers("Chưa nhận ra câu hỏi (cần dạng “Câu 1:” hoặc lựa chọn A. B.)")
+            overlay?.setAnswers("Không nhận diện được")
             return
         }
         visible = qs
-
-        if (client != null) {
-            solve(qs)
-        } else if (tracker.fresh(qs).isNotEmpty()) {
-            prompt = "$PROMPT_HEAD. Chỉ đưa đáp án cuối cùng, giữ nguyên số câu, không giải thích.\n\n" +
+        if (client == null) {
+            prompt = "$PROMPT_HEAD. Chỉ trả lời đáp án ngắn gọn, không giải thích.\n\n" +
                 qs.joinToString("\n\n") { "Câu ${it.number}:\n${it.text}" }
-            overlay?.setAnswers("Đã đọc ${qs.size} câu. Chạm để gửi ChatGPT.")
-        }
+            overlay?.setAnswers("Cần cấu hình Gemini")
+        } else solve(qs)
     }
 
     /** Chỉ gọi API cho câu mới; câu đã có đáp án được lấy lại từ bộ nhớ. */
     private fun solve(qs: List<Question>) {
         val api = client ?: return
         if (held || failed || calling || qs.isEmpty()) return
-        val new = tracker.fresh(qs)
-        render()
+        val new = qs
         if (new.isEmpty()) return
         calling = true
         scope.launch {
             try {
                 val answers = api.solve(new)
-                new.forEach { tracker.setAnswer(it, answers[it.number] ?: "?") }
-                render()
+                val values = new.map { answers[it.number] ?: "?" }
+                overlay?.setAnswers(values.joinToString(" · "))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                new.forEach { tracker.fail(it) }
                 failed = true
-                if (!held) overlay?.setAnswers("${e.message}. Chạm để thử lại.")
+                if (!held) overlay?.setAnswers("Lỗi API · chạm quét lại")
             } finally {
                 calling = false
             }
         }
     }
 
-    private fun render() {
-        if (held || visible.isEmpty()) return
-        overlay?.setAnswers(tracker.view(visible).joinToString("\n") { (n, a) -> "Câu $n: ${a ?: "…"}" })
-    }
+    private fun render() { /* Kết quả chỉ hiển thị đáp án trong cửa sổ nổi. */ }
 
     private fun shareWithChatGPT() {
         if (prompt.isBlank()) return

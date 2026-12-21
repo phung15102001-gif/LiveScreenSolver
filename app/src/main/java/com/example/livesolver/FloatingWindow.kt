@@ -37,9 +37,9 @@ class FloatingWindow(
     private var attached = false
 
     private val answer = TextView(ctx).apply {
-        text = "Đang chờ đáp án…"
+        text = "Chạm để quét"
         setTextColor(Color.WHITE)
-        textSize = 14f
+        textSize = 13f
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER_VERTICAL
         maxLines = 15
@@ -125,7 +125,7 @@ class FloatingWindow(
     /** Nội dung hiển thị có thể dài hơn thì cửa sổ tự tăng chiều cao, chiều rộng giữ 180dp. */
     fun setAnswers(t: String) {
         ui.post {
-            answer.text = if (t.isBlank()) "Đang chờ đáp án…" else t
+            answer.text = if (t.isBlank()) "Chạm ↻ để quét" else t
             answer.requestLayout()
         }
     }

@@ -1,9 +1,9 @@
-# Live Screen AI Solver
+# Live Screen OCR + ChatGPT Share
+
+Ứng dụng nhận diện chữ trên màn hình bằng ML Kit OCR trên thiết bị. Người dùng chủ động nhấn “Gửi ChatGPT” trong cửa sổ nổi để chia sẻ câu hỏi sang ứng dụng ChatGPT.
 
 ## Build APK
-1. Android Studio (Ladybug trở lên) -> Open thư mục `LiveScreenSolver` -> chờ Gradle sync.
-2. Build > Build APK(s)  (hoặc `./gradlew assembleDebug`).
-3. APK: app/build/outputs/apk/debug/app-debug.apk
+Mở thư mục LiveScreenSolver trong Android Studio và chạy `gradle assembleDebug`.
 
-## Backend
-Xem backend/server.py. Nhập URL (https://.../solve) và token vào màn hình chính của app.
+## Giới hạn
+ChatGPT Free không cung cấp API để ứng dụng bên thứ ba tự động gửi câu hỏi và lấy câu trả lời. Bản này dùng Android share sheet; người dùng cần chọn ChatGPT và gửi nội dung trong ChatGPT. Không có Backend, API key hoặc Render.

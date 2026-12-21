@@ -24,6 +24,7 @@ class FloatingWindow(
     private val ctx: Context,
     private val onTogglePause: () -> Unit,
     private val onStop: () -> Unit,
+    private val onSendToChatGPT: (String) -> Unit,
 ) {
     private val wm = ctx.getSystemService(WindowManager::class.java)
     private val ui = Handler(Looper.getMainLooper())
@@ -41,7 +42,7 @@ class FloatingWindow(
     private var attached = false
 
     private val answers = TextView(ctx).apply {
-        setTextColor(Color.WHITE); textSize = 16f; typeface = Typeface.MONOSPACE
+        setTextColor(Color.WHITE); textSize = 14f; typeface = Typeface.MONOSPACE
         text = WAITING
     }
     private val status = TextView(ctx).apply { setTextColor(0xFFAAB7C4.toInt()); textSize = 11f }
@@ -105,6 +106,8 @@ class FloatingWindow(
         val actions = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(chip("Sao chép") { copy() })
+            addView(View(ctx), LinearLayout.LayoutParams(px(6), 1))
+            addView(chip("Gửi ChatGPT") { onSendToChatGPT(answers.text.toString()) })
             addView(View(ctx), LinearLayout.LayoutParams(px(6), 1))
             addView(pauseChip)
             addView(View(ctx), LinearLayout.LayoutParams(px(6), 1))

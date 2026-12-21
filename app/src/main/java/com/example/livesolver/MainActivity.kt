@@ -44,9 +44,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Home() {
     val ctx = LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE) }
-    var url by remember { mutableStateOf(prefs.getString("url", "") ?: "") }
-    var token by remember { mutableStateOf(prefs.getString("token", "") ?: "") }
 
     val projection = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -69,18 +66,9 @@ private fun Home() {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Live Screen AI Solver", style = MaterialTheme.typography.headlineSmall)
-        OutlinedTextField(
-            url, { url = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            label = { Text("Backend URL (https://.../solve)") }
-        )
-        OutlinedTextField(
-            token, { token = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            label = { Text("Token") }
-        )
         Button(
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                prefs.edit().putString("url", url.trim()).putString("token", token.trim()).apply()
                 if (!Settings.canDrawOverlays(ctx)) {
                     ctx.startActivity(
                         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
@@ -99,7 +87,7 @@ private fun Home() {
             }
         ) { Text("Bật nhận diện màn hình") }
         Text(
-            "Lần đầu: cấp quyền hiển thị trên ứng dụng khác và thông báo, rồi bấm lại. " +
+            "OCR chạy trên điện thoại. Dùng nút Gửi ChatGPT trong cửa sổ nổi để chia sẻ câu hỏi. " +
                 "Android sẽ hỏi xác nhận ghi màn hình mỗi phiên.",
             style = MaterialTheme.typography.bodySmall
         )

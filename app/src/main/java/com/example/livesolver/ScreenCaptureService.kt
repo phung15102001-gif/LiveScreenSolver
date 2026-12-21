@@ -50,7 +50,6 @@ class ScreenCaptureService : Service() {
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var overlay: FloatingWindow? = null
-    private var client: SolverClient? = null
     private var thread: HandlerThread? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -88,8 +87,6 @@ class ScreenCaptureService : Service() {
         else @Suppress("DEPRECATION") intent.getParcelableExtra<Intent>("data")
         if (data == null) { stopSelf(); return }
 
-        val prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
-        client = SolverClient(prefs.getString("url", "") ?: "", prefs.getString("token", "") ?: "")
 
         val t = HandlerThread("capture").also { it.start() }
         thread = t
@@ -103,7 +100,12 @@ class ScreenCaptureService : Service() {
             }, bg)
         }
 
-        overlay = FloatingWindow(this, onTogglePause = { togglePause() }, onStop = { stopSelf() }).also { it.show() }
+        overlay = FloatingWindow(
+            this,
+            onTogglePause = { togglePause() },
+            onStop = { stopSelf() },
+            onSendToChatGPT = { questionText -> shareWithChatGPT(questionText) }
+        ).also { it.show() }
         setupCapture(bg)
     }
 
@@ -162,32 +164,31 @@ class ScreenCaptureService : Service() {
             return
         }
         val qs = QuestionParser.parse(text)
-        visible = qs
-        if (qs.isEmpty()) { overlay?.setStatus("Chưa thấy câu hỏi"); render(); return }
-
-        render()
-        val fresh = tracker.fresh(qs)
-        if (fresh.isEmpty()) { overlay?.setStatus(""); return }
-
-        overlay?.setStatus("Đang giải ${fresh.size} câu…")
-        try {
-            val ans = client!!.solve(fresh)
-            fresh.forEach { q -> ans[q.number]?.let { tracker.setAnswer(q, it) } ?: tracker.fail(q) }
-            overlay?.setStatus("")
-        } catch (e: Exception) {
-            fresh.forEach { tracker.fail(it) }
-            gate.reset() // thử lại ở khung ổn định kế tiếp
-            overlay?.setStatus("Lỗi AI: ${e.message}")
-            delay(3000)
+        if (qs.isEmpty()) {
+            overlay?.setStatus("Chưa nhận diện được câu hỏi")
+            overlay?.setAnswers("Chưa thấy câu hỏi. Hãy mở nội dung bài tập rõ nét trên màn hình.")
+            return
         }
-        render()
+        val prompt = "Hãy trả lời các câu hỏi sau. Chỉ đưa đáp án cuối cùng, giữ nguyên số thứ tự câu hỏi, không giải thích.\n\n" +
+            qs.joinToString("\n\n") { "Câu ${it.number}:\n${it.text}" }
+        overlay?.setAnswers(prompt)
+        overlay?.setStatus("Đã nhận diện ${qs.size} câu. Nhấn Gửi ChatGPT để mở ChatGPT.")
     }
 
-    private fun render() {
-        val lines = tracker.view(visible)
-            .filter { it.second != null }
-            .joinToString("\n") { "Câu ${it.first}: ${it.second}" }
-        overlay?.setAnswers(lines)
+    private fun shareWithChatGPT(text: String) {
+        if (text.isBlank() || text.startsWith("Chưa thấy câu hỏi")) {
+            overlay?.setStatus("Chưa có câu hỏi để gửi")
+            return
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(send, "Gửi câu hỏi đến ChatGPT").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(chooser)
     }
 
     private fun togglePause() {
